@@ -1,43 +1,15 @@
-# Thumbnail Grid Studio
+# Video ThumbGrid Maker
 
-Thumbnail Grid Studio is a desktop app for creating contact-sheet style preview images from video files (`JPG` or `PNG`).
+原生 macOS 视频网格缩略图（Contact Sheet）批量生成工具。
 
-The repository contains two native implementations:
+## 核心特性
+- 原生 macOS 界面：简洁分栏与系统设置卡片风格，支持简体中文与深色模式。
+- 递归子文件夹导入：支持直接拖入多层级母文件夹，自动扫描所有子目录视频。
+- 原目录就地导出：自动将生成的 _grid_行x列 缩略图保存回各视频所在的原文件夹。
+- 原生表格交互：支持鼠标框选、多选与快捷键删除。
 
-| Platform | Stack | Status | Details |
-|---|---|---|---|
-| macOS | SwiftUI + Swift CLI | Implemented | [README](./apps/macos/README.md) |
-| Windows | WinUI 3 + .NET 10 (+ CLI) | Implemented | [README](./apps/windows/README.md) |
+## 在 Xcode 中打开
+ xed .
 
-## Application Overview
-
-- Import multiple videos via drag and drop or file picker
-- Generate thumbnail grids/contact sheets with configurable layout
-- Customize spacing, colors, metadata visibility, and font sizes
-- Export as `JPG` or `PNG`
-- Bundled `ffmpeg`/`ffprobe` for broad format support (`mp4`, `mov`, `avi`, `mkv`, `webm`, ...)
-
-## Screenshots
-
-<table>
-  <tr>
-    <th width="50%">macOS</th>
-    <th width="50%">Windows</th>
-  </tr>
-  <tr>
-    <td width="50%"><img src="./apps/macos/Xnip2026-11-27_20-36-01.jpg" alt="Thumbnail Grid Studio CN macOS" /></td>
-    <td width="50%"><img src="./apps/windows/screen.png" alt="Thumbnail Grid Studio Windows" /></td>
-  </tr>
-</table>
-
-## Repository Layout
-
-- `apps/macos`: macOS app source, packaging scripts, CLI
-- `apps/windows`: Windows app source, build/publish scripts
-
-## Platform Documentation
-
-- [macOS README](./apps/macos/README.md)
-- [Windows README](./apps/windows/README.md)
-- [macOS CLI Documentation](./apps/macos/docs/CLI.md)
-- [Windows CLI Documentation](./apps/windows/docs/CLI.md)
+## 打包独立应用
+ bash Scripts/package-app.sh

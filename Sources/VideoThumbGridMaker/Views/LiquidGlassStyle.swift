@@ -158,24 +158,23 @@ struct ForelSegmentedPicker<T: Hashable>: View {
         HStack(spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, item in
                 let active = (selection == item.value)
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        selection = item.value
+                Text(item.label)
+                    .font(.system(size: 12, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.white : Color.primary.opacity(0.85))
+                    .frame(maxWidth: fullWidth ? .infinity : nil)
+                    .padding(.horizontal, fullWidth ? 8 : 16)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(active ? Color.accentColor : Color.clear)
+                    )
+                    .contentShape(Capsule())
+                    .onTapGesture {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            selection = item.value
+                        }
                     }
-                } label: {
-                    Text(item.label)
-                        .font(.system(size: 12, weight: active ? .semibold : .medium))
-                        .foregroundStyle(active ? Color.white : Color.primary.opacity(0.85))
-                        .frame(maxWidth: fullWidth ? .infinity : nil)
-                        .padding(.horizontal, fullWidth ? 8 : 16)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule()
-                                .fill(active ? Color.accentColor : Color.clear)
-                        )
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? [.isButton, .isSelected] : [.isButton])
             }
         }
         .padding(2)

@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreMedia
 import AppKit
 import Foundation
 import SwiftUI
@@ -6,7 +8,7 @@ import WebKit
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    private static let maxConcurrentImports = 4
+    private static let maxConcurrentImports = 8
     private static let supportedVideoExtensions = [
         "mp4", "mov", "m4v", "avi", "mkv", "webm"
     ]
@@ -122,49 +124,75 @@ final class AppViewModel: ObservableObject {
             importTotalCount = 0
         }
 
-        let importJobs = newURLs.enumerated().map {
-            ImportJobInput(index: $0.offset, url: $0.element)
-        }
-        let loadedItems = await RollingTaskPool.map(
-            importJobs,
-            maxConcurrent: Self.maxConcurrentImports,
-            onComplete: { _ in
-                await MainActor.run {
-                    self.importCompletedCount += 1
-                }
-            },
-            operation: { job in
-                do {
-                    return ImportJobResult(
-                        index: job.index,
-                        result: .success(try await VideoProcessingService.loadMetadata(for: job.url))
-                    )
-                } catch {
-                    return ImportJobResult(index: job.index, result: .failure(error.localizedDescription))
-                }
-            }
-        )
-
         var failedURLs: [URL] = []
+        var remainingStartIndex = 0
 
-        for loadedItem in loadedItems {
-            let index = loadedItem.index
-            let result = loadedItem.result
-            switch result {
-            case .success(let metadata):
-                let item = VideoItem(
-                    url: newURLs[index],
-                    duration: metadata.duration,
-                    fileSize: metadata.fileSize,
-                    resolution: metadata.resolution,
-                    bitrateBitsPerSecond: metadata.bitrateBitsPerSecond,
-                    videoCodec: metadata.videoCodec,
-                    audioCodecs: metadata.audioCodecs
+        // 首个视频立即直通解析并上屏，无需等待整批文件夹扫描完即可立刻展示实时网格预览
+        if let firstURL = newURLs.first {
+            remainingStartIndex = 1
+            do {
+                let firstMeta = try await Self.fastLoadImportMetadata(for: firstURL)
+                let firstItem = VideoItem(
+                    url: firstURL,
+                    duration: firstMeta.duration,
+                    fileSize: firstMeta.fileSize,
+                    resolution: firstMeta.resolution,
+                    bitrateBitsPerSecond: firstMeta.bitrateBitsPerSecond,
+                    videoCodec: firstMeta.videoCodec,
+                    audioCodecs: firstMeta.audioCodecs
                 )
-                videos.append(item)
-                selectedVideoID = selectedVideoID ?? item.id
-            case .failure:
-                failedURLs.append(newURLs[index])
+                videos.append(firstItem)
+                selectedVideoID = selectedVideoID ?? firstItem.id
+            } catch {
+                failedURLs.append(firstURL)
+            }
+            importCompletedCount = 1
+            await Task.yield()
+        }
+
+        if remainingStartIndex < newURLs.count {
+            let remainingSlice = Array(newURLs[remainingStartIndex...])
+            let importJobs = remainingSlice.enumerated().map {
+                ImportJobInput(index: $0.offset, url: $0.element)
+            }
+            let loadedItems = await RollingTaskPool.map(
+                importJobs,
+                maxConcurrent: Self.maxConcurrentImports,
+                onComplete: { _ in
+                    await MainActor.run {
+                        self.importCompletedCount += 1
+                    }
+                },
+                operation: { job in
+                    do {
+                        return ImportJobResult(
+                            index: job.index,
+                            result: .success(try await Self.fastLoadImportMetadata(for: job.url))
+                        )
+                    } catch {
+                        return ImportJobResult(index: job.index, result: .failure(error.localizedDescription))
+                    }
+                }
+            )
+
+            for loadedItem in loadedItems {
+                let index = loadedItem.index
+                switch loadedItem.result {
+                case .success(let metadata):
+                    let item = VideoItem(
+                        url: remainingSlice[index],
+                        duration: metadata.duration,
+                        fileSize: metadata.fileSize,
+                        resolution: metadata.resolution,
+                        bitrateBitsPerSecond: metadata.bitrateBitsPerSecond,
+                        videoCodec: metadata.videoCodec,
+                        audioCodecs: metadata.audioCodecs
+                    )
+                    videos.append(item)
+                    selectedVideoID = selectedVideoID ?? item.id
+                case .failure:
+                    failedURLs.append(remainingSlice[index])
+                }
             }
         }
 
@@ -850,6 +878,97 @@ final class AppViewModel: ObservableObject {
             .joined(separator: ", ")
 
         return AppStrings.unsupportedImportSummary(details)
+    }
+
+
+    nonisolated private static func fastLoadImportMetadata(for url: URL) async throws -> VideoMetadata {
+        let ext = url.pathExtension.lowercased()
+        if ext == "mp4" || ext == "mov" {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey])
+            let bytes = Int64(values.fileSize ?? 0)
+            let asset = AVURLAsset(
+                url: url,
+                options: [AVURLAssetPreferPreciseDurationAndTimingKey: false]
+            )
+            if let cmDuration = try? await asset.load(.duration),
+               cmDuration.seconds.isFinite,
+               cmDuration.seconds > 0,
+               let videoTracks = try? await asset.loadTracks(withMediaType: .video),
+               let vTrack = videoTracks.first,
+               let rawSize = try? await vTrack.load(.naturalSize),
+               let transform = try? await vTrack.load(.preferredTransform) {
+                let transformed = rawSize.applying(transform)
+                let width = abs(transformed.width)
+                let height = abs(transformed.height)
+                if width > 0, height > 0 {
+                    let dur = cmDuration.seconds
+                    var bitrate: Int64 = 0
+                    if let estRate = try? await vTrack.load(.estimatedDataRate), estRate > 0 {
+                        bitrate = Int64(estRate.rounded())
+                    } else if bytes > 0, dur > 0 {
+                        bitrate = Int64((Double(bytes) * 8.0 / dur).rounded())
+                    }
+
+                    var vCodec = ""
+                    if let descs = try? await vTrack.load(.formatDescriptions),
+                       let desc = descs.first {
+                        vCodec = fourCCCodecName(CMFormatDescriptionGetMediaSubType(desc))
+                    }
+
+                    var aCodecs: [String] = []
+                    if let audioTracks = try? await asset.loadTracks(withMediaType: .audio) {
+                        for aTrack in audioTracks {
+                            if let descs = try? await aTrack.load(.formatDescriptions),
+                               let desc = descs.first {
+                                let name = fourCCCodecName(CMFormatDescriptionGetMediaSubType(desc))
+                                if !name.isEmpty {
+                                    aCodecs.append(name)
+                                }
+                            }
+                        }
+                    }
+
+                    return VideoMetadata(
+                        fileSize: bytes,
+                        duration: dur,
+                        resolution: CGSize(width: width, height: height),
+                        bitrateBitsPerSecond: bitrate,
+                        videoCodec: vCodec,
+                        audioCodecs: aCodecs
+                    )
+                }
+            }
+        }
+        return try await VideoProcessingService.loadMetadata(for: url)
+    }
+
+    nonisolated private static func fourCCCodecName(_ subType: FourCharCode) -> String {
+        let bytes: [UInt8] = [
+            UInt8((subType >> 24) & 0xFF),
+            UInt8((subType >> 16) & 0xFF),
+            UInt8((subType >> 8) & 0xFF),
+            UInt8(subType & 0xFF)
+        ]
+        let raw = String(bytes: bytes, encoding: .ascii)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        switch raw {
+        case "avc1", "avc3": return "H.264"
+        case "hvc1", "hev1": return "HEVC"
+        case "av01": return "AV1"
+        case "vp09": return "VP9"
+        case "mp4v": return "MPEG-4"
+        case "apch", "apcn", "apcs", "apco", "ap4h", "ap4x": return "ProRes"
+        case "mp4a": return "AAC"
+        case ".mp3": return "MP3"
+        case "ac-3": return "AC-3"
+        case "ec-3": return "E-AC-3"
+        case "opus": return "Opus"
+        case "alac": return "ALAC"
+        case "flac": return "FLAC"
+        case "lpcm": return "PCM"
+        default: return raw.uppercased()
+        }
     }
 
     nonisolated private static func processRenderJob(

@@ -12,133 +12,200 @@ struct PreviewPane: View {
         var id: String { rawValue }
     }
 
-    private enum PreviewMode {
-        case renderedOrSchematic
-        case forceSchematic
-    }
-
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var settings: AppSettings
+    @ObservedObject private var livePreviewStore = LiveGridPreviewStore.shared
+    @StateObject private var playerController = InlineVideoPlayerController()
 
     @State private var selectedTab: InspectorTab = .general
-    @State private var previewMode: PreviewMode = .renderedOrSchematic
     @State private var backgroundHexText = ""
     @State private var metadataHexText = ""
+    @State private var appliedToastVisible = false
 
     init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         _settings = ObservedObject(wrappedValue: viewModel.settings)
     }
 
+    private var currentSpec: GridRenderSettingsSnapshot {
+        GridRenderSettingsSnapshot.from(settings)
+    }
+
+    private var videoIDs: [UUID] {
+        viewModel.videos.map(\.id)
+    }
+
+    private var videosMetaSignature: Int {
+        var hasher = Hasher()
+        for v in viewModel.videos {
+            hasher.combine(v.id)
+            hasher.combine(Int(v.duration * 10))
+            hasher.combine(Int(v.resolution.width))
+            hasher.combine(v.fileSize)
+            hasher.combine(v.videoCodec)
+        }
+        return hasher.finalize()
+    }
+
+    private var effectiveDuration: Double {
+        if playerController.duration > 0 {
+            return playerController.duration
+        }
+        return max(0, viewModel.selectedVideo?.duration ?? 0)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 顶部标题区（复刻图 2 “编辑规则 + 蓝色小图标 + 副标题说明”）
-                    HStack(spacing: 10) {
+            // 顶部固定区：当前视频标题 + 实时预览画布（网格输出成片 / 内嵌视频播放 + 进度条）
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14))
+                            .frame(width: 32, height: 32)
+                        Image(systemName: "square.grid.3x3.square")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(viewModel.selectedVideo?.fileName ?? "缩略图网格配置")
+                            .font(.system(size: 14, weight: .bold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("导入即自动生成真实网格输出预览，也可直接在下方播放与拖动视频进度")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+                }
+
+                ForelSectionHeader(
+                    title: "实时预览",
+                    trailing: playerController.isVideoModeActive ? AnyView(
+                        Button {
+                            playerController.exitVideoModeToGrid()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "square.grid.3x3")
+                                    .font(.system(size: 10.5))
+                                Text("返回网格图")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                        }
+                        .buttonStyle(ForelCapsuleButtonStyle())
+                    ) : nil
+                )
+
+                ForelGroupCard(padding: 12) {
+                    VStack(spacing: 10) {
+                        // 实时预览主画布：默认显示当前视频真实网格成片；按播放或拖进度条时原地播放视频
                         ZStack {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.14))
-                                .frame(width: 32, height: 32)
-                            Image(systemName: "square.grid.3x3.square")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
+                                .fill(
+                                    playerController.isVideoModeActive
+                                        ? Color.black
+                                        : Color.primary.opacity(0.04)
+                                )
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(viewModel.selectedVideo?.fileName ?? "缩略图网格配置")
-                                .font(.system(size: 14, weight: .bold))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Text("调整网格行列、背景配色与元数据排版，实时预览输出效果")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        }
+                            if let selected = viewModel.selectedVideo {
+                                if playerController.isVideoModeActive {
+                                    InlineAVPlayerView(player: playerController.player)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .onTapGesture {
+                                            playerController.togglePlayPause()
+                                        }
+                                } else if let liveImg = livePreviewStore.previewImages[selected.id] ?? selected.previewImage {
+                                    ZStack(alignment: .topTrailing) {
+                                        Image(nsImage: liveImg)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .padding(4)
 
-                        Spacer()
-                    }
-                    .padding(.bottom, 2)
-
-                    // 卡片 1：实时预览画布（纯白干净圆角卡片，无脏阴影）
-                    ForelSectionHeader(
-                        title: "实时预览",
-                        trailing: AnyView(
-                            HStack(spacing: 6) {
-                                Button {
-                                    previewMode = (previewMode == .renderedOrSchematic) ? .forceSchematic : .renderedOrSchematic
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: previewMode == .forceSchematic ? "photo" : "square.grid.3x3")
-                                            .font(.system(size: 10.5))
-                                        Text(previewMode == .forceSchematic ? "看实拍图" : "看示意图")
-                                            .font(.system(size: 11, weight: .medium))
-                                    }
-                                }
-                                .buttonStyle(ForelCapsuleButtonStyle())
-
-                                if let url = viewModel.selectedVideo?.url {
-                                    Button {
-                                        NSWorkspace.shared.open(url)
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "play.fill")
-                                                .font(.system(size: 9.5))
-                                            Text("播放")
-                                                .font(.system(size: 11, weight: .medium))
+                                        if livePreviewStore.loadingIDs.contains(selected.id) {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                                .padding(8)
                                         }
                                     }
-                                    .buttonStyle(ForelCapsuleButtonStyle())
-                                }
-                            }
-                        )
-                    )
-
-                    ForelGroupCard(padding: 12) {
-                        VStack(spacing: 10) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.primary.opacity(0.035))
-
-                                if let item = viewModel.selectedVideo, case .generating = item.status {
-                                    ProgressView("正在生成预览...")
-                                        .padding(40)
-                                } else if previewMode == .renderedOrSchematic, let rendered = viewModel.selectedVideo?.previewImage {
-                                    Image(nsImage: rendered)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .padding(6)
                                 } else {
-                                    LiveGridSchematicPreview(
-                                        settings: settings,
-                                        selectedVideo: viewModel.selectedVideo
-                                    )
-                                    .padding(8)
-                                }
-                            }
-                            .frame(minHeight: 190, maxHeight: 240)
-
-                            HStack {
-                                Text("00:00:00")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-
-                                Capsule()
-                                    .fill(Color.accentColor.opacity(0.22))
-                                    .frame(height: 4)
-                                    .overlay(alignment: .leading) {
-                                        Capsule()
-                                            .fill(Color.accentColor)
-                                            .frame(width: viewModel.selectedVideo != nil ? 120 : 0, height: 4)
+                                    VStack(spacing: 8) {
+                                        ProgressView()
+                                            .controlSize(.regular)
+                                        Text("正在生成实时输出预览...")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
                                     }
-
-                                Text(formattedSelectedDuration)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "film.stack")
+                                        .font(.system(size: 28, weight: .medium))
+                                        .foregroundStyle(.secondary.opacity(0.5))
+                                    Text("导入视频后自动在此显示实时输出预览")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary.opacity(0.75))
+                                }
                             }
                         }
-                    }
+                        .frame(height: 220)
 
-                    // 卡片 2：参数编辑区（复刻图 2 蓝白胶囊分段条 + 纯白行分隔设置卡片）
+                        // 原地播放 / 暂停 + 可拖拽视频进度条
+                        HStack(spacing: 10) {
+                            Button {
+                                playerController.togglePlayPause()
+                            } label: {
+                                Image(systemName: playerController.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(viewModel.selectedVideo == nil ? Color.secondary : Color.white)
+                                    .frame(width: 26, height: 26)
+                                    .background(
+                                        Circle()
+                                            .fill(viewModel.selectedVideo == nil ? Color.primary.opacity(0.08) : Color.accentColor)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(viewModel.selectedVideo == nil)
+                            .help(playerController.isPlaying ? "暂停播放" : "在预览框内播放视频")
+
+                            Text(LiveGridPreviewStore.formatHMS(playerController.currentTime))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 56, alignment: .leading)
+
+                            Slider(
+                                value: Binding(
+                                    get: {
+                                        min(playerController.currentTime, max(effectiveDuration, 0.1))
+                                    },
+                                    set: { newSec in
+                                        playerController.scrub(to: newSec)
+                                    }
+                                ),
+                                in: 0...max(effectiveDuration, 0.1),
+                                onEditingChanged: { editing in
+                                    playerController.handleScrubEditingChanged(editing)
+                                }
+                            )
+                            .tint(.accentColor)
+                            .disabled(viewModel.selectedVideo == nil)
+
+                            Text(LiveGridPreviewStore.formatHMS(effectiveDuration))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 56, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            // 下半部分：参数规则滚动区（预览框固定在上方，调参数时始终可见）
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
                     ForelSectionHeader(title: "参数规则")
 
                     ForelSegmentedPicker(
@@ -160,12 +227,13 @@ struct PreviewPane: View {
                         }
                     }
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 14)
             }
 
             ForelCardDivider()
 
-            // 底部固定操作栏（1:1 复刻图 2 底部“左侧状态/预置 + 右侧白胶囊 & 蓝实心胶囊主按钮”）
+            // 底部预置与批量同步栏
             HStack(spacing: 10) {
                 Menu {
                     Button("3 × 4 紧凑 (12 帧)") { applyPreset(rows: 3, columns: 4) }
@@ -181,19 +249,30 @@ struct PreviewPane: View {
                 .fixedSize()
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.9)))
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.13), lineWidth: 1))
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
 
                 Spacer()
 
-                Button("重置预览") {
-                    viewModel.invalidatePreviews()
+                if appliedToastVisible {
+                    Text("✓ 已同步全部预览")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.green)
                 }
-                .buttonStyle(ForelCapsuleButtonStyle())
-                .disabled(viewModel.videos.isEmpty)
 
                 Button("应用于所有文件") {
-                    viewModel.invalidatePreviews()
+                    playerController.exitVideoModeToGrid()
+                    livePreviewStore.refreshPreviews(
+                        videos: viewModel.videos,
+                        prioritizedID: viewModel.selectedVideoID,
+                        settings: settings,
+                        forceAll: true
+                    )
+                    appliedToastVisible = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        appliedToastVisible = false
+                    }
                 }
                 .buttonStyle(ForelCapsuleButtonStyle(prominent: true))
                 .disabled(viewModel.videos.isEmpty)
@@ -205,13 +284,58 @@ struct PreviewPane: View {
         .onAppear {
             backgroundHexText = settings.backgroundHexCode
             metadataHexText = settings.metadataTextHexCode
+            syncSelectionAndPreviews()
         }
-        .onChange(of: settings.backgroundRed) { _ in backgroundHexText = settings.backgroundHexCode }
-        .onChange(of: settings.backgroundGreen) { _ in backgroundHexText = settings.backgroundHexCode }
-        .onChange(of: settings.backgroundBlue) { _ in backgroundHexText = settings.backgroundHexCode }
-        .onChange(of: settings.metadataTextRed) { _ in metadataHexText = settings.metadataTextHexCode }
-        .onChange(of: settings.metadataTextGreen) { _ in metadataHexText = settings.metadataTextHexCode }
-        .onChange(of: settings.metadataTextBlue) { _ in metadataHexText = settings.metadataTextHexCode }
+        .onDisappear {
+            playerController.stopAll()
+        }
+        // 监听导入/删除队列变化：自动选中首个视频并为每个视频生成真实输出预览
+        .task(id: videosMetaSignature) {
+            syncSelectionAndPreviews()
+        }
+        // 监听当前选中视频切换：切换播放器源并置顶生成该视频预览
+        .task(id: viewModel.selectedVideoID) {
+            let item = viewModel.selectedVideo
+            playerController.bindVideo(url: item?.url, fallbackDuration: item?.duration ?? 0)
+            livePreviewStore.refreshPreviews(
+                videos: viewModel.videos,
+                prioritizedID: viewModel.selectedVideoID,
+                settings: settings
+            )
+        }
+        // 监听任意网格参数修改：若处于视频播放态则自动切回网格图，并实时重绘成片
+        .task(id: currentSpec) {
+            backgroundHexText = settings.backgroundHexCode
+            metadataHexText = settings.metadataTextHexCode
+            playerController.exitVideoModeToGrid()
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            if !Task.isCancelled {
+                livePreviewStore.refreshPreviews(
+                    videos: viewModel.videos,
+                    prioritizedID: viewModel.selectedVideoID,
+                    settings: settings
+                )
+            }
+        }
+    }
+
+    private func syncSelectionAndPreviews() {
+        if !viewModel.videos.isEmpty {
+            let hasValidSelection = viewModel.selectedVideoID != nil &&
+                viewModel.videos.contains(where: { $0.id == viewModel.selectedVideoID })
+            if !hasValidSelection {
+                viewModel.selectedVideoID = viewModel.videos.first?.id
+            }
+        } else {
+            playerController.bindVideo(url: nil, fallbackDuration: 0)
+        }
+        let item = viewModel.selectedVideo
+        playerController.bindVideo(url: item?.url, fallbackDuration: item?.duration ?? 0)
+        livePreviewStore.refreshPreviews(
+            videos: viewModel.videos,
+            prioritizedID: viewModel.selectedVideoID,
+            settings: settings
+        )
     }
 
     // MARK: - 四组干净分隔行内容
@@ -431,12 +555,6 @@ struct PreviewPane: View {
         )
     }
 
-    private var formattedSelectedDuration: String {
-        guard let sec = viewModel.selectedVideo?.duration, sec > 0 else { return "00:00:00" }
-        let total = Int(sec.rounded())
-        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
-    }
-
     private var currentPresetLabel: String {
         switch (settings.rows, settings.columns) {
         case (3, 4): return "3 × 4 紧凑"
@@ -462,86 +580,5 @@ struct PreviewPane: View {
         settings.showAudioCodec = enabled
         settings.showBitrate = enabled
         settings.showTimestamp = enabled
-    }
-}
-
-@MainActor
-private struct LiveGridSchematicPreview: View {
-    @ObservedObject var settings: AppSettings
-    let selectedVideo: VideoItem?
-
-    var body: some View {
-        let bgColor = Color(
-            red: settings.backgroundRed,
-            green: settings.backgroundGreen,
-            blue: settings.backgroundBlue
-        )
-        let textColor = Color(
-            red: settings.metadataTextRed,
-            green: settings.metadataTextGreen,
-            blue: settings.metadataTextBlue
-        )
-        let rawSpacing = Double(settings.thumbnailSpacingText.trimmingCharacters(in: .whitespaces)) ?? Double(AppSettings.defaultThumbnailSpacing)
-        let visualSpacing = CGFloat(min(12, max(1, rawSpacing * 0.35)))
-
-        VStack(alignment: .leading, spacing: visualSpacing) {
-            if hasAnyMetadataHeader {
-                VStack(alignment: .leading, spacing: 2) {
-                    if settings.showFileName {
-                        Text(selectedVideo?.fileName ?? "示例视频文件.mp4")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    HStack(spacing: 10) {
-                        if settings.showResolution { Text("1920×1080") }
-                        if settings.showDuration { Text("00:24:30") }
-                        if settings.showFileSize { Text("1.2 GB") }
-                        if settings.showVideoCodec { Text("HEVC") }
-                    }
-                    .font(.system(size: 8.5))
-                    .opacity(0.85)
-                }
-                .foregroundStyle(textColor)
-                .padding(.horizontal, 4)
-            }
-
-            VStack(spacing: visualSpacing) {
-                ForEach(0..<max(1, settings.rows), id: \.self) { _ in
-                    HStack(spacing: visualSpacing) {
-                        ForEach(0..<max(1, settings.columns), id: \.self) { _ in
-                            ZStack(alignment: .bottomTrailing) {
-                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                    .fill(Color.gray.opacity(0.72))
-                                    .overlay {
-                                        Image(systemName: "photo")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.black.opacity(0.55))
-                                    }
-
-                                if settings.showTimestamp {
-                                    Text("00:05")
-                                        .font(.system(size: 6.5, design: .monospaced))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 2)
-                                        .background(Capsule().fill(Color.black.opacity(0.45)))
-                                        .padding(2)
-                                }
-                            }
-                            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(bgColor)
-        )
-    }
-
-    private var hasAnyMetadataHeader: Bool {
-        settings.showFileName || settings.showDuration || settings.showFileSize ||
-        settings.showResolution || settings.showBitrate || settings.showVideoCodec || settings.showAudioCodec
     }
 }

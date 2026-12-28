@@ -34,10 +34,12 @@ final class VideoCoverThumbnailStore: ObservableObject {
 
             let duration = item.duration
             let box = await Task.detached(priority: .utility) { () -> SendableImageBox in
-                let asset = AVURLAsset(url: url)
+                let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
                 let generator = AVAssetImageGenerator(asset: asset)
                 generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: 220, height: 140)
+                generator.maximumSize = CGSize(width: 180, height: 120)
+                generator.requestedTimeToleranceBefore = .positiveInfinity
+                generator.requestedTimeToleranceAfter = .positiveInfinity
                 let targetSec = duration > 2 ? min(5.0, duration * 0.1) : 0.5
                 let targetTime = CMTime(seconds: targetSec, preferredTimescale: 600)
 
@@ -699,13 +701,16 @@ struct ContentView: View {
                     viewModel.chooseVideos()
                 }
 
+                
+
                 TopToolbarIconLabelButton(
                     title: "首选项",
-                    systemImage: "wrench.and.screwdriver.fill",
+                    systemImage: "wrench.and.screwdriver",
                     isDisabled: false
                 ) {
                     viewModel.isShowingSettings = true
                 }
+                .keyboardShortcut(",", modifiers: .command)
 
                 TopToolbarIconLabelButton(
                     title: "导出",
@@ -802,9 +807,6 @@ struct ContentView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                ForelCircleIconButton(systemName: "plus") {
-                    viewModel.chooseVideos()
-                }
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 6)
@@ -858,34 +860,25 @@ struct ContentView: View {
     }
 
     private var emptyDropPlaceholder: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
-            Button {
-                viewModel.chooseVideos()
-            } label: {
-                VStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                            .foregroundStyle(Color.secondary.opacity(0.35))
-                            .frame(width: 88, height: 88)
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 30, weight: .medium))
-                            .foregroundStyle(Color.secondary.opacity(0.6))
-                    }
-                    Text("拖入视频或包含子目录的文件夹")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .foregroundStyle(Color.secondary.opacity(0.32))
+                    .frame(width: 84, height: 84)
+                Image(systemName: "arrow.down.doc")
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(Color.secondary.opacity(0.55))
             }
-            .buttonStyle(.plain)
-
-            Button("导入视频或文件夹...") {
-                viewModel.chooseVideos()
+            VStack(spacing: 4) {
+                Text("将视频或文件夹拖入此处")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text("支持递归扫描子目录，或点击右上角「导入」")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary.opacity(0.75))
             }
-            .buttonStyle(ForelCapsuleButtonStyle())
-
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -904,20 +897,6 @@ struct ContentView: View {
     // 侧边栏底部极简栏（复刻图 2 左下角 “⚙️ 设置” + 工具项 + 总时长信息）
     private var bottomStatusBar: some View {
         HStack(spacing: 10) {
-            Button {
-                viewModel.isShowingSettings = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 12))
-                    Text("设置")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-
-            Divider().frame(height: 12)
 
             footerActionButton("minus.circle", help: "移除选中项 (Delete)", disabled: !hasAnySelection) {
                 deleteCurrentSelection()
@@ -1135,6 +1114,7 @@ private struct VideoTableRowContent: View {
     @ObservedObject var item: VideoItem
     @ObservedObject var settings: AppSettings
     @ObservedObject var thumbStore: VideoCoverThumbnailStore
+    @ObservedObject private var livePreviewStore = LiveGridPreviewStore.shared
     let formattedDuration: String
 
     var body: some View {
@@ -1181,9 +1161,23 @@ private struct VideoTableRowContent: View {
                 .monospacedDigit()
                 .frame(width: 54, alignment: .center)
 
-            MiniRowGridIcon(rows: settings.rows, columns: settings.columns)
-                .frame(width: 58, height: 36)
-                .frame(width: 76, alignment: .center)
+            Group {
+                if let gridImg = livePreviewStore.previewImages[item.id] ?? item.previewImage {
+                    Image(nsImage: gridImg)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 62, height: 38)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
+                        )
+                } else {
+                    MiniRowGridIcon(rows: settings.rows, columns: settings.columns)
+                        .frame(width: 58, height: 36)
+                }
+            }
+            .frame(width: 76, alignment: .center)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(resolutionLine)

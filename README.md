@@ -2,7 +2,7 @@
 
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-Native-F05138?logo=swift)
-![Version](https://img.shields.io/badge/Version-v1.0.0-0A84FF)
+![Version](https://img.shields.io/badge/Version-v1.1.0-0A84FF)
 
 一款原生 macOS 视频网格缩略图（Contact Sheet）批量生成工具，采用现代系统设置卡片与分栏风格设计，专为高效整理本地视频库打造。
 
@@ -27,7 +27,7 @@
 ## 安装与使用
 
 ### 直接下载（推荐）
-前往 [Releases v1.0.0](https://github.com/harion2yyy/Video-ThumbGrid-Maker/releases/tag/v1.0.0) 下载 `.zip` 压缩包，解压后将 `Video ThumbGrid Maker.app` 拖入「应用程序」文件夹即可使用。
+前往 [Releases v1.1.0](https://github.com/harion2yyy/Video-ThumbGrid-Maker/releases/tag/v1.1.0) 下载 `.zip` 压缩包，解压后将 `Video ThumbGrid Maker.app` 拖入「应用程序」文件夹即可使用。
 
 ### 从源码运行与打包
 在项目根目录运行以下命令即可直接用 Xcode 打开调试：
